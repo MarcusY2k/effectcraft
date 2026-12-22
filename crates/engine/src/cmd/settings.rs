@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, str_p};
+use super::{CommandSpec, always, bad, str_p, uint_p};
 use crate::shortcuts::{DEFAULT_PRESET, binding_key, normalize};
 use crate::{EngineError, Result, Session, cmd, query};
 
@@ -195,7 +195,7 @@ fn sc_export(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.keymaps.export(str_p(p, "preset")).map_err(|e| bad("shortcuts.export", e))?;
     if let Some(path) = str_p(p, "path") {
         let text = serde_json::to_string_pretty(&doc).unwrap_or_default();
-        s.services.write_file(path, text.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
+        s.write_output(path, text.as_bytes())?;
         return Ok(json!({"path": path, "preset": doc["name"]}));
     }
     Ok(doc)
@@ -224,9 +224,14 @@ fn sc_conflicts(s: &mut Session, _: &Value) -> Result<Value> {
 // ---------------------------------------------------------------- recent / auto-save
 
 fn open_recent(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = match (str_p(p, "path"), p.get("index").and_then(Value::as_u64)) {
+    let path = match (str_p(p, "path"), uint_p(p, "index")?) {
         (Some(path), _) => path.to_string(),
-        (None, Some(i)) => s.prefs.recent_projects.get(i as usize).cloned().ok_or_else(|| bad("file.openRecent", format!("no recent project #{i}")))?,
+        (None, Some(i)) => s
+            .prefs
+            .recent_projects
+            .get(usize::try_from(i).unwrap_or(usize::MAX))
+            .cloned()
+            .ok_or_else(|| bad("file.openRecent", format!("no recent project #{i}")))?,
         _ => s.prefs.recent_projects.first().cloned().ok_or_else(|| bad("file.openRecent", "no recent projects"))?,
     };
     match super::file::open(s, &json!({"path": path})) {

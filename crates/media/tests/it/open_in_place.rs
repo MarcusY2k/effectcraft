@@ -45,9 +45,13 @@ fn small_mp4() -> Option<PathBuf> {
         return Some(out);
     }
     if !Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success()) {
+        crate::ffmpeg_skip("ffmpeg not found: skipping");
         return None;
     }
-    let enc = h264_encoder()?;
+    let Some(enc) = h264_encoder() else {
+        crate::ffmpeg_skip("ffmpeg has no H.264 encoder: skipping");
+        return None;
+    };
     std::fs::create_dir_all(fixtures()).unwrap();
     let tmp = fixtures().join(format!("in_place_tmp_{}.mp4", std::process::id()));
     let st = Command::new("ffmpeg")
@@ -59,7 +63,7 @@ fn small_mp4() -> Option<PathBuf> {
         .unwrap();
     if !st.success() {
         let _ = std::fs::remove_file(&tmp);
-        eprintln!("this ffmpeg build cannot make in_place_small.mp4: skipping");
+        crate::ffmpeg_skip("this ffmpeg build cannot make in_place_small.mp4: skipping");
         return None;
     }
     std::fs::rename(&tmp, &out).unwrap();
@@ -79,14 +83,31 @@ fn reset_peak() -> Option<u64> {
     status_kib("VmHWM:").map(|k| k * 1024)
 }
 
+/// Set in the child process that does the measuring (see below).
+const ALONE: &str = "EFFECTCRAFT_TEST_RSS_ALONE";
+
 #[test]
 fn a_long_movie_is_read_in_place_not_whole() {
     if !cfg!(target_os = "linux") {
         eprintln!("peak RSS is read from /proc: skipping");
         return;
     }
+    // Peak RSS is per process, and the other tests in this binary run on parallel threads, so
+    // their allocations would count against this one. Measure in a child running only this test.
+    if std::env::var_os(ALONE).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "open_in_place::a_long_movie_is_read_in_place_not_whole", "--test-threads=1", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "the measuring child failed:\n{log}");
+        assert!(log.contains("1 passed"), "the measuring child ran no test:\n{log}");
+        eprintln!("{log}");
+        return;
+    }
+    // `small_mp4` has printed why it made no movie.
     let Some(small) = small_mp4() else {
-        eprintln!("ffmpeg not found: skipping");
         return;
     };
     // The same movie with 256 MiB of padding after its boxes.
